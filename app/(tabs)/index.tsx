@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
     StyleSheet,
     Text,
@@ -10,8 +10,13 @@ import {
     SafeAreaView,
     Alert,
     ScrollView,
-    Platform
+    Platform,
+    ActivityIndicator
 } from 'react-native';
+
+// Importações Novas
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
 
 // --- TIPAGENS ---
 interface Categoria {
@@ -24,38 +29,72 @@ interface Ocorrencia {
     titulo: string;
     descricao: string;
     categoriaId: string;
+    latitude?: number;  // Novas propriedades opcionais para guardar a localização
+    longitude?: number;
 }
 
 export default function HomeScreen() {
     // --- ESTADOS GERAIS ---
     const [abaAtiva, setAbaAtiva] = useState<'ocorrencias' | 'categorias'>('ocorrencias');
+    const [dadosCarregados, setDadosCarregados] = useState(false); // Evita salvar arrays vazios na primeira renderização
+    const [isCarregandoLocalizacao, setIsCarregandoLocalizacao] = useState(false); // Para mostrar loading no botão
 
-    // --- ESTADOS DE DADOS (MOCKS) ---
-    const [categorias, setCategorias] = useState<Categoria[]>([
-        { id: '1', nome: 'Infraestrutura' },
-        { id: '2', nome: 'Limpeza' },
-        { id: '3', nome: 'Iluminação' },
-    ]);
+    // --- ESTADOS DE DADOS (AGORA COMEÇAM VAZIOS) ---
+    const [categorias, setCategorias] = useState<Categoria[]>([]);
+    const [ocorrencias, setOcorrencias] = useState<Ocorrencia[]>([]);
 
-    const [ocorrencias, setOcorrencias] = useState<Ocorrencia[]>([
-        { id: '1', titulo: 'Buraco na via', descricao: 'Cratera perigosa na rua principal', categoriaId: '1' },
-        { id: '2', titulo: 'Lixo acumulado', descricao: 'Entulhos na praça central', categoriaId: '2' },
-    ]);
-
-    // --- ESTADOS DO MODAL DE OCORRÊNCIAS ---
+    // --- ESTADOS DOS MODAIS ---
     const [modalOcorrenciaVisible, setModalOcorrenciaVisible] = useState(false);
     const [ocorrenciaSelecionadaId, setOcorrenciaSelecionadaId] = useState<string | null>(null);
     const [tituloOcorrencia, setTituloOcorrencia] = useState('');
     const [descricaoOcorrencia, setDescricaoOcorrencia] = useState('');
     const [categoriaIdOcorrencia, setCategoriaIdOcorrencia] = useState('');
 
-    // --- ESTADOS DO MODAL DE CATEGORIAS ---
     const [modalCategoriaVisible, setModalCategoriaVisible] = useState(false);
     const [categoriaSelecionadaId, setCategoriaSelecionadaId] = useState<string | null>(null);
     const [nomeCategoria, setNomeCategoria] = useState('');
 
     // ==========================================
-    // LÓGICA DE OCORRÊNCIAS (CRUD)
+    // PERSISTÊNCIA DE DADOS (ASYNC STORAGE)
+    // ==========================================
+
+    // Roda APENAS UMA VEZ quando o aplicativo abre
+    useEffect(() => {
+        loadData();
+    }, []);
+
+    // Roda SEMPRE que 'ocorrencias' ou 'categorias' mudarem de valor
+    useEffect(() => {
+        if (dadosCarregados) {
+            saveData();
+        }
+    }, [ocorrencias, categorias]);
+
+    const loadData = async () => {
+        try {
+            const ocorrenciasStorage = await AsyncStorage.getItem('@ecotrack_ocorrencias');
+            const categoriasStorage = await AsyncStorage.getItem('@ecotrack_categorias');
+
+            if (ocorrenciasStorage) setOcorrencias(JSON.parse(ocorrenciasStorage));
+            if (categoriasStorage) setCategorias(JSON.parse(categoriasStorage));
+
+            setDadosCarregados(true); // Libera o useEffect de salvamento
+        } catch (error) {
+            console.error("Erro ao carregar dados", error);
+        }
+    };
+
+    const saveData = async () => {
+        try {
+            await AsyncStorage.setItem('@ecotrack_ocorrencias', JSON.stringify(ocorrencias));
+            await AsyncStorage.setItem('@ecotrack_categorias', JSON.stringify(categorias));
+        } catch (error) {
+            console.error("Erro ao salvar dados", error);
+        }
+    };
+
+    // ==========================================
+    // LÓGICA DE OCORRÊNCIAS (CRUD COM LOCATION)
     // ==========================================
     const abrirModalOcorrencia = (ocorrencia?: Ocorrencia) => {
         if (ocorrencia) {
@@ -72,10 +111,47 @@ export default function HomeScreen() {
         setModalOcorrenciaVisible(true);
     };
 
-    const salvarOcorrencia = () => {
+    const salvarOcorrencia = async () => {
         if (!tituloOcorrencia.trim() || !descricaoOcorrencia.trim() || !categoriaIdOcorrencia) {
             Alert.alert('Atenção', 'Preencha título, descrição e selecione uma categoria.');
             return;
+        }
+
+        let latitude;
+        let longitude;
+
+        // Se for Criação (C), buscamos a localização
+        if (!ocorrenciaSelecionadaId) {
+            setIsCarregandoLocalizacao(true);
+            try {
+                let { status } = await Location.requestForegroundPermissionsAsync();
+
+                if (status !== 'granted') {
+                    throw new Error('Permissão negada pelo usuário ou navegador.');
+                }
+
+                let location = await Location.getCurrentPositionAsync({
+                    accuracy: Platform.OS === 'web' ? Location.Accuracy.Lowest : Location.Accuracy.High,
+                });
+
+                latitude = location.coords.latitude;
+                longitude = location.coords.longitude;
+
+            } catch (error) {
+                console.warn("Aviso de GPS:", error);
+
+                if (Platform.OS === 'web') {
+                    // Fallback para Web: Usa coordenadas de teste para não travar o app
+                    window.alert('Aviso: Como estamos na Web sem HTTPS/GPS, usaremos uma localização simulada para teste.');
+                    latitude = -23.5505; // Exemplo: Coordenadas de São Paulo
+                    longitude = -46.6333;
+                } else {
+                    Alert.alert('Erro', 'Não foi possível buscar a localização. Verifique o GPS.');
+                    setIsCarregandoLocalizacao(false);
+                    return; // No celular, bloqueia se der erro
+                }
+            }
+            setIsCarregandoLocalizacao(false);
         }
 
         if (ocorrenciaSelecionadaId) {
@@ -92,6 +168,8 @@ export default function HomeScreen() {
                 titulo: tituloOcorrencia,
                 descricao: descricaoOcorrencia,
                 categoriaId: categoriaIdOcorrencia,
+                latitude: latitude,
+                longitude: longitude
             };
             setOcorrencias([novaOcorrencia, ...ocorrencias]);
         }
@@ -105,9 +183,7 @@ export default function HomeScreen() {
         };
 
         if (Platform.OS === 'web') {
-            if (window.confirm('Deseja excluir esta ocorrência?')) {
-                confirmarExclusao();
-            }
+            if (window.confirm('Deseja excluir esta ocorrência?')) confirmarExclusao();
         } else {
             Alert.alert('Confirmar', 'Deseja excluir esta ocorrência?', [
                 { text: 'Cancelar', style: 'cancel' },
@@ -119,6 +195,7 @@ export default function HomeScreen() {
     // ==========================================
     // LÓGICA DE CATEGORIAS (CRUD)
     // ==========================================
+    // ... (Mantida a mesma lógica anterior, as funções apenas usam setCategorias que agora aciona o useEffect)
     const abrirModalCategoria = (categoria?: Categoria) => {
         if (categoria) {
             setCategoriaSelecionadaId(categoria.id);
@@ -146,15 +223,11 @@ export default function HomeScreen() {
     };
 
     const excluirCategoria = () => {
-        // Regra de negócio simples: não excluir categoria se houver ocorrência usando ela
         const emUso = ocorrencias.some(o => o.categoriaId === categoriaSelecionadaId);
 
         if (emUso) {
-            if (Platform.OS === 'web') {
-                window.alert('Erro: Esta categoria está em uso por uma ou mais ocorrências e não pode ser excluída.');
-            } else {
-                Alert.alert('Erro', 'Esta categoria está em uso por uma ou mais ocorrências e não pode ser excluída.');
-            }
+            const msgErro = 'Esta categoria está em uso por uma ou mais ocorrências e não pode ser excluída.';
+            Platform.OS === 'web' ? window.alert(msgErro) : Alert.alert('Erro', msgErro);
             return;
         }
 
@@ -164,9 +237,7 @@ export default function HomeScreen() {
         };
 
         if (Platform.OS === 'web') {
-            if (window.confirm('Deseja excluir esta categoria?')) {
-                confirmarExclusao();
-            }
+            if (window.confirm('Deseja excluir esta categoria?')) confirmarExclusao();
         } else {
             Alert.alert('Confirmar', 'Deseja excluir esta categoria?', [
                 { text: 'Cancelar', style: 'cancel' },
@@ -184,8 +255,17 @@ export default function HomeScreen() {
             <TouchableOpacity style={styles.card} activeOpacity={0.7} onPress={() => abrirModalOcorrencia(item)}>
                 <Text style={styles.cardTitulo}>{item.titulo}</Text>
                 <Text style={styles.cardDescricao}>{item.descricao}</Text>
-                <View style={styles.badgeCategoria}>
-                    <Text style={styles.textoCategoria}>{categoria ? categoria.nome : 'Sem Categoria'}</Text>
+
+                <View style={styles.cardFooter}>
+                    <View style={styles.badgeCategoria}>
+                        <Text style={styles.textoCategoria}>{categoria ? categoria.nome : 'Sem Categoria'}</Text>
+                    </View>
+                    {/* Exibe as coordenadas caso existam */}
+                    {item.latitude && item.longitude && (
+                        <Text style={styles.textoCoordenadas}>
+                            📍 {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                        </Text>
+                    )}
                 </View>
             </TouchableOpacity>
         );
@@ -199,51 +279,30 @@ export default function HomeScreen() {
 
     return (
         <SafeAreaView style={styles.container}>
-            {/* Navegação Interna (Abas) */}
             <View style={styles.tabContainer}>
-                <TouchableOpacity
-                    style={[styles.tabButton, abaAtiva === 'ocorrencias' && styles.tabButtonActive]}
-                    onPress={() => setAbaAtiva('ocorrencias')}
-                >
+                <TouchableOpacity style={[styles.tabButton, abaAtiva === 'ocorrencias' && styles.tabButtonActive]} onPress={() => setAbaAtiva('ocorrencias')}>
                     <Text style={[styles.tabText, abaAtiva === 'ocorrencias' && styles.tabTextActive]}>Ocorrências</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                    style={[styles.tabButton, abaAtiva === 'categorias' && styles.tabButtonActive]}
-                    onPress={() => setAbaAtiva('categorias')}
-                >
+                <TouchableOpacity style={[styles.tabButton, abaAtiva === 'categorias' && styles.tabButtonActive]} onPress={() => setAbaAtiva('categorias')}>
                     <Text style={[styles.tabText, abaAtiva === 'categorias' && styles.tabTextActive]}>Categorias</Text>
                 </TouchableOpacity>
             </View>
 
-            {/* Listagens */}
             {abaAtiva === 'ocorrencias' ? (
-                <FlatList
-                    data={ocorrencias}
-                    keyExtractor={item => item.id}
-                    renderItem={renderItemOcorrencia}
-                    contentContainerStyle={styles.listContainer}
+                <FlatList data={ocorrencias} keyExtractor={item => item.id} renderItem={renderItemOcorrencia} contentContainerStyle={styles.listContainer}
+                          ListEmptyComponent={<Text style={styles.emptyText}>Nenhuma ocorrência registrada.</Text>}
                 />
             ) : (
-                <FlatList
-                    data={categorias}
-                    keyExtractor={item => item.id}
-                    renderItem={renderItemCategoria}
-                    contentContainerStyle={styles.listContainer}
+                <FlatList data={categorias} keyExtractor={item => item.id} renderItem={renderItemCategoria} contentContainerStyle={styles.listContainer}
+                          ListEmptyComponent={<Text style={styles.emptyText}>Nenhuma categoria cadastrada.</Text>}
                 />
             )}
 
-            {/* FAB unificado: abre o modal correto dependendo da aba ativa */}
-            <TouchableOpacity
-                style={styles.fab}
-                activeOpacity={0.8}
-                onPress={() => abaAtiva === 'ocorrencias' ? abrirModalOcorrencia() : abrirModalCategoria()}
-            >
+            <TouchableOpacity style={styles.fab} activeOpacity={0.8} onPress={() => abaAtiva === 'ocorrencias' ? abrirModalOcorrencia() : abrirModalCategoria()}>
                 <Text style={styles.fabText}>+</Text>
             </TouchableOpacity>
 
-            {/* ========================================== */}
             {/* MODAL DE OCORRÊNCIAS */}
-            {/* ========================================== */}
             <Modal animationType="fade" transparent={true} visible={modalOcorrenciaVisible} onRequestClose={() => setModalOcorrenciaVisible(false)}>
                 <View style={styles.modalOverlay}>
                     <View style={styles.modalContent}>
@@ -252,15 +311,10 @@ export default function HomeScreen() {
                         <TextInput style={styles.input} placeholder="Título da ocorrência" value={tituloOcorrencia} onChangeText={setTituloOcorrencia} />
                         <TextInput style={[styles.input, styles.textArea]} placeholder="Descrição detalhada" value={descricaoOcorrencia} onChangeText={setDescricaoOcorrencia} multiline textAlignVertical="top" />
 
-                        {/* Seletor de Categoria Customizado (Horizontal) */}
                         <Text style={styles.label}>Selecione a Categoria:</Text>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoriaSelector}>
                             {categorias.map(cat => (
-                                <TouchableOpacity
-                                    key={cat.id}
-                                    style={[styles.catBadgeItem, categoriaIdOcorrencia === cat.id && styles.catBadgeItemActive]}
-                                    onPress={() => setCategoriaIdOcorrencia(cat.id)}
-                                >
+                                <TouchableOpacity key={cat.id} style={[styles.catBadgeItem, categoriaIdOcorrencia === cat.id && styles.catBadgeItemActive]} onPress={() => setCategoriaIdOcorrencia(cat.id)}>
                                     <Text style={[styles.catBadgeText, categoriaIdOcorrencia === cat.id && styles.catBadgeTextActive]}>{cat.nome}</Text>
                                 </TouchableOpacity>
                             ))}
@@ -273,20 +327,23 @@ export default function HomeScreen() {
                                 </TouchableOpacity>
                             )}
                             <View style={{ flex: 1 }} />
-                            <TouchableOpacity style={[styles.button, styles.cancelButton]} onPress={() => setModalOcorrenciaVisible(false)}>
+                            <TouchableOpacity style={[styles.button, styles.cancelButton]} onPress={() => setModalOcorrenciaVisible(false)} disabled={isCarregandoLocalizacao}>
                                 <Text style={styles.cancelButtonText}>Cancelar</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[styles.button, styles.saveButton]} onPress={salvarOcorrencia}>
-                                <Text style={styles.saveButtonText}>Salvar</Text>
+
+                            <TouchableOpacity style={[styles.button, styles.saveButton]} onPress={salvarOcorrencia} disabled={isCarregandoLocalizacao}>
+                                {isCarregandoLocalizacao ? (
+                                    <ActivityIndicator size="small" color="#FFF" />
+                                ) : (
+                                    <Text style={styles.saveButtonText}>Salvar</Text>
+                                )}
                             </TouchableOpacity>
                         </View>
                     </View>
                 </View>
             </Modal>
 
-            {/* ========================================== */}
             {/* MODAL DE CATEGORIAS */}
-            {/* ========================================== */}
             <Modal animationType="fade" transparent={true} visible={modalCategoriaVisible} onRequestClose={() => setModalCategoriaVisible(false)}>
                 <View style={styles.modalOverlay}>
                     <View style={styles.modalContent}>
@@ -326,8 +383,11 @@ const styles = StyleSheet.create({
     card: { backgroundColor: '#FFF', padding: 16, borderRadius: 8, marginBottom: 12, elevation: 3, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4 },
     cardTitulo: { fontSize: 18, fontWeight: 'bold', color: '#333', marginBottom: 4 },
     cardDescricao: { fontSize: 14, color: '#666', marginBottom: 12 },
-    badgeCategoria: { backgroundColor: '#E8F5E9', alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 },
+    cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, // Layout para alinhar categoria e GPS
+    badgeCategoria: { backgroundColor: '#E8F5E9', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 },
     textoCategoria: { color: '#2E7D32', fontSize: 12, fontWeight: '600', textTransform: 'uppercase' },
+    textoCoordenadas: { color: '#888', fontSize: 12, fontStyle: 'italic' },
+    emptyText: { textAlign: 'center', color: '#999', marginTop: 40, fontSize: 16 },
     fab: { position: 'absolute', right: 20, bottom: 30, backgroundColor: '#2E7D32', width: 60, height: 60, borderRadius: 30, justifyContent: 'center', alignItems: 'center', elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.3, shadowRadius: 4 },
     fabText: { color: '#FFF', fontSize: 32, lineHeight: 34 },
     modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
@@ -342,7 +402,7 @@ const styles = StyleSheet.create({
     catBadgeText: { color: '#666', fontSize: 14 },
     catBadgeTextActive: { color: '#FFF', fontWeight: 'bold' },
     modalButtons: { flexDirection: 'row', alignItems: 'center', marginTop: 10 },
-    button: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, marginLeft: 10 },
+    button: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, marginLeft: 10, minWidth: 80, alignItems: 'center' },
     cancelButton: { backgroundColor: 'transparent' },
     cancelButtonText: { color: '#666', fontSize: 16, fontWeight: '600' },
     saveButton: { backgroundColor: '#2E7D32' },
